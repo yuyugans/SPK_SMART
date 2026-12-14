@@ -52,7 +52,7 @@ st.markdown(
     """
     <div class="app-hero">
         <div class="app-badge">Metode SMART • Multi-Attribute Decision Making</div>
-        <h1 style="margin: 0; font-size: 1.85rem;">📊 Sistem Pendukung Keputusan - SMART</h1>
+        <h1 style="margin: 0; font-size: 1.85rem;">Sistem Pendukung Keputusan - SMART</h1>
     </div>
     """,
     unsafe_allow_html=True
@@ -271,7 +271,7 @@ if st.session_state.step == 1:
                 name = st.text_input(
                     "Nama Kriteria",
                     value=st.session_state.criteria[i]["name"],
-                    placeholder=f"Contoh: Harga / Kualitas #{i + 1}",
+                    placeholder=f"Contoh: Pelanggan {i + 1}",
                     key=f"criteria_name_{i}"
                 )
 
