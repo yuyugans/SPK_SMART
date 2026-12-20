@@ -201,6 +201,9 @@ def calculate_smart(criteria, alternatives, scores):
     ]
 
     utility_data = pd.DataFrame(index=scores.index)
+    bounds_data = pd.DataFrame(
+        columns=["Kriteria", "Jenis", "Cmin", "Cmax"]
+    )
 
     # 2. Menghitung nilai utility
     for criterion in criteria:
@@ -209,6 +212,13 @@ def calculate_smart(criteria, alternatives, scores):
 
         min_value = values.min()
         max_value = values.max()
+
+        bounds_data.loc[len(bounds_data)] = [
+            column,
+            criterion["type"],
+            min_value,
+            max_value
+        ]
 
         if max_value == min_value:
             utility = pd.Series(100.0, index=values.index)
@@ -261,7 +271,8 @@ def calculate_smart(criteria, alternatives, scores):
         normalized_weights,
         utility_data,
         contribution_data,
-        results
+        results,
+        bounds_data
     )
 
 
@@ -523,7 +534,7 @@ if st.session_state.step == 1:
                 name = st.text_input(
                     "Nama Kriteria",
                     value=st.session_state.criteria[i]["name"],
-                    placeholder=f"Contoh: Harga / Kualitas #{i + 1}",
+                    placeholder=f"Contoh: Pelanggan {i + 1}",
                     key=f"criteria_name_{i}"
                 )
 
@@ -809,7 +820,7 @@ elif st.session_state.step == 4:
     st.caption("Ringkasan perangkingan, normalisasi bobot, dan nilai utility setiap alternatif.")
 
     try:
-        weights, utility, contribution, results = calculate_smart(
+        weights, utility, contribution, results, bounds = calculate_smart(
     st.session_state.criteria,
     st.session_state.alternatives,
     st.session_state.scores
@@ -876,6 +887,17 @@ elif st.session_state.step == 4:
                 st.bar_chart(chart_df, use_container_width=True)
 
         with tab_utility:
+            with st.container(border=True):
+                st.markdown("**Nilai Cmin dan Cmax Setiap Kriteria**")
+                st.dataframe(
+                    bounds.style.format({
+                        "Cmin": "{:.4f}",
+                        "Cmax": "{:.4f}"
+                    }),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
             with st.container(border=True):
                 st.markdown("**Matriks Nilai Utility (Skala 0–100)**")
                 utility_display = utility.copy()
