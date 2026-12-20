@@ -1,5 +1,37 @@
 import streamlit as st
 import pandas as pd
+from html import escape
+from pathlib import Path
+from io import BytesIO
+from datetime import datetime
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import cm
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+
+BASE_DIR = Path(__file__).resolve().parent
+ASSETS_DIR = BASE_DIR / "assets"
+TEMPLATES_DIR = BASE_DIR / "templates"
+
+
+def load_css(filename):
+    css = (ASSETS_DIR / filename).read_text(encoding="utf-8")
+    st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+
+
+def render_template(filename, values=None):
+    template = (TEMPLATES_DIR / filename).read_text(encoding="utf-8")
+    for key, value in (values or {}).items():
+        template = template.replace("{{ " + key + " }}", str(value))
+    st.markdown(template, unsafe_allow_html=True)
 
 
 # ==========================================
@@ -7,81 +39,68 @@ import pandas as pd
 # ==========================================
 st.set_page_config(
     page_title="SPK SMART",
-    page_icon="📊",
+    page_icon=":bar_chart:",
     layout="wide",
     initial_sidebar_state="collapsed"
 )
 
-st.markdown(
-    """
-    <style>
-        .block-container {
-            padding-top: 2rem;
-            padding-bottom: 3rem;
-            max-width: 1180px;
-        }
-        .app-hero {
-            background: linear-gradient(135deg, rgba(37, 99, 235, 0.10), rgba(16, 185, 129, 0.10));
-            border: 1px solid rgba(128, 128, 128, 0.22);
-            border-radius: 16px;
-            padding: 1.4rem 1.6rem;
-            margin-bottom: 1.25rem;
-        }
-        .app-badge {
-            display: inline-block;
-            font-size: 0.78rem;
-            font-weight: 600;
-            padding: 0.22rem 0.65rem;
-            border-radius: 999px;
-            background: rgba(37, 99, 235, 0.14);
-            margin-bottom: 0.5rem;
-        }
-        .winner-box {
-            border: 1px solid rgba(16, 185, 129, 0.45);
-            background: rgba(16, 185, 129, 0.10);
-            border-radius: 14px;
-            padding: 1.1rem 1.3rem;
-            margin: 0.75rem 0 1.25rem 0;
-        }
-    </style>
-    """,
-    unsafe_allow_html=True
-)
-
-st.markdown(
-    """
-    <div class="app-hero">
-        <div class="app-badge">Metode SMART • Multi-Attribute Decision Making</div>
-        <h1 style="margin: 0; font-size: 1.85rem;">📊 Sistem Pendukung Keputusan - SMART</h1>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
+load_css("styles.css")
+render_template("app_header.html")
 
 
 # ==========================================
 # SESSION STATE
 # ==========================================
+DEFAULT_CRITERIA = [
+    {"name": "C1: Debit (L/dtk)", "type": "Benefit", "weight": 30},
+    {"name": "C2: Pelanggan (KK)", "type": "Benefit", "weight": 25},
+    {"name": "C3: Diameter (mm)", "type": "Benefit", "weight": 20},
+    {"name": "C4: Biaya (Juta Rp)", "type": "Cost", "weight": 15},
+    {"name": "C5: Jarak (km)", "type": "Cost", "weight": 10},
+]
+
+DEFAULT_ALTERNATIVES = [
+    "Jl. Veteran (Pipa Induk Zona Tengah)",
+    "Jl. Sudirman (Pipa Sekunder Zona Barat)",
+    "Perum Bukit Indah (Pipa Tersier Zona Selatan)",
+    "Jl. Ahmad Yani (Pipa Utama Zona Timur)",
+    "Jl. Kartini (Pipa Cabang Zona Kota)",
+    "Desa Mekarsari (Pipa Distribusi Zona Utara)",
+]
+
+DEFAULT_SCORES = pd.DataFrame(
+    {
+        "C1: Debit (L/dtk)": [21, 15, 5, 25, 11, 19],
+        "C2: Pelanggan (KK)": [420, 300, 100, 500, 220, 380],
+        "C3: Diameter (mm)": [200, 150, 50, 250, 100, 150],
+        "C4: Biaya (Juta Rp)": [10, 8, 4, 14, 6, 9],
+        "C5: Jarak (km)": [3, 5, 10, 6, 2, 12],
+    },
+    index=pd.Index(DEFAULT_ALTERNATIVES, name="Alternatif"),
+)
+
+if "active_page" not in st.session_state:
+    st.session_state.active_page = "dashboard"
+
 if "step" not in st.session_state:
     st.session_state.step = 1
 
 if "criteria_count" not in st.session_state:
-    st.session_state.criteria_count = 3
+    st.session_state.criteria_count = 5
 
 if "criteria" not in st.session_state:
     st.session_state.criteria = [
-        {"name": "", "type": "Benefit", "weight": 0}
-        for _ in range(3)
+        criterion.copy() for criterion in DEFAULT_CRITERIA
     ]
 
 if "alternative_count" not in st.session_state:
-    st.session_state.alternative_count = 3
+    st.session_state.alternative_count = 6
 
 if "alternatives" not in st.session_state:
-    st.session_state.alternatives = [""] * 3
+    st.session_state.alternatives = DEFAULT_ALTERNATIVES.copy()
 
 if "scores" not in st.session_state:
-    st.session_state.scores = None
+    st.session_state.scores = DEFAULT_SCORES.copy()
 
 
 # ==========================================
@@ -112,6 +131,58 @@ def resize_alternatives(count):
         current = current[:count]
 
     st.session_state.alternatives = current
+
+
+def align_default_scores(alternative_names, criteria_names):
+    """Menjaga nilai default dan mengisi nilai baru dengan nol."""
+    if st.session_state.scores is None:
+        existing_scores = pd.DataFrame(
+            0.0,
+            index=alternative_names,
+            columns=criteria_names,
+        )
+    else:
+        existing_scores = st.session_state.scores.copy()
+
+    existing_alternatives = set(existing_scores.index)
+    existing_criteria = set(existing_scores.columns)
+
+    initial_df = existing_scores.reindex(
+        index=alternative_names,
+        columns=criteria_names,
+        fill_value=0.0,
+    )
+
+    for alternative_name in alternative_names:
+        if alternative_name not in existing_alternatives:
+            if alternative_name in DEFAULT_SCORES.index:
+                for criterion_name in criteria_names:
+                    if criterion_name in DEFAULT_SCORES.columns:
+                        initial_df.loc[alternative_name, criterion_name] = (
+                            DEFAULT_SCORES.loc[
+                                alternative_name,
+                                criterion_name,
+                            ]
+                        )
+
+    for criterion_name in criteria_names:
+        if criterion_name not in existing_criteria:
+            if criterion_name in DEFAULT_SCORES.columns:
+                for alternative_name in alternative_names:
+                    if (
+                        alternative_name in DEFAULT_SCORES.index
+                        and alternative_name in existing_alternatives
+                    ):
+                        initial_df.loc[alternative_name, criterion_name] = (
+                            DEFAULT_SCORES.loc[
+                                alternative_name,
+                                criterion_name,
+                            ]
+                        )
+
+    initial_df.index.name = "Alternatif"
+    st.session_state.scores = initial_df.copy()
+    return initial_df
 
 
 
@@ -193,27 +264,220 @@ def calculate_smart(criteria, alternatives, scores):
         results
     )
 
+
+def build_pdf_report(results, winner_code, weights):
+    """Membuat laporan PDF ranking SMART."""
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A4),
+        rightMargin=1.2 * cm,
+        leftMargin=1.2 * cm,
+        topMargin=1.2 * cm,
+        bottomMargin=1.2 * cm,
+        title="Laporan Hasil Perhitungan SMART",
+    )
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle(
+        "ReportTitle",
+        parent=styles["Title"],
+        fontSize=18,
+        textColor=colors.HexColor("#1E3A8A"),
+        alignment=1,
+        spaceAfter=10,
+    )
+
+    story = [
+        Paragraph("LAPORAN HASIL PERHITUNGAN SMART", title_style),
+        Paragraph(
+            f"Tanggal cetak: {datetime.now().strftime('%d %B %Y, %H:%M')}",
+            styles["Normal"],
+        ),
+        Spacer(1, 10),
+    ]
+
+    winner = results.iloc[0]
+    winner_table = Table(
+        [
+            ["PILIHAN PALING UNGGUL", f"{winner_code} - {winner['Alternatif']}"],
+            ["Nilai Akhir Tertinggi", f"{winner['Nilai Akhir']:.4f}"],
+        ],
+        colWidths=[5.2 * cm, 17.8 * cm],
+    )
+    winner_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#DCFCE7")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#14532D")),
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (1, 0), (1, -1), "Helvetica-Bold"),
+        ("GRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#86EFAC")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.extend([winner_table, Spacer(1, 12)])
+
+    weight_data = [["Kriteria", "Jenis", "Bobot Awal", "Bobot Normalisasi"]]
+    for criterion, normalized_weight in zip(
+        st.session_state.criteria,
+        weights,
+    ):
+        weight_data.append([
+            criterion["name"],
+            criterion["type"],
+            f"{criterion['weight']}%",
+            f"{normalized_weight:.4f}",
+        ])
+
+    weight_table = Table(weight_data, repeatRows=1)
+    weight_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E40AF")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1),
+         [colors.white, colors.HexColor("#EFF6FF")]),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    story.extend([
+        Paragraph("Bobot Kriteria", styles["Heading3"]),
+        weight_table,
+        Spacer(1, 12),
+        Paragraph("Tabel Perangkingan", styles["Heading3"]),
+    ])
+
+    rank_data = [["Ranking", "Kode", "Lokasi / Alternatif", "Nilai Akhir", "Status"]]
+    alternative_codes = {
+        name: f"A{i}"
+        for i, name in enumerate(st.session_state.alternatives, start=1)
+    }
+    for _, row in results.iterrows():
+        rank = int(row["Ranking"])
+        rank_data.append([
+            str(rank),
+            alternative_codes[row["Alternatif"]],
+            str(row["Alternatif"]),
+            f"{row['Nilai Akhir']:.4f}",
+            "Pilihan Paling Unggul" if rank == 1 else "Alternatif",
+        ])
+
+    rank_table = Table(
+        rank_data,
+        colWidths=[1.5 * cm, 1.8 * cm, 13.8 * cm, 3.2 * cm, 4.2 * cm],
+        repeatRows=1,
+    )
+    rank_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E40AF")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("ALIGN", (0, 1), (0, -1), "CENTER"),
+        ("ALIGN", (1, 1), (1, -1), "CENTER"),
+        ("ALIGN", (3, 1), (3, -1), "RIGHT"),
+        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#DCFCE7")),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#94A3B8")),
+        ("ROWBACKGROUNDS", (0, 2), (-1, -1),
+         [colors.white, colors.HexColor("#F8FAFC")]),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    story.append(rank_table)
+
+    document.build(story)
+    buffer.seek(0)
+    return buffer.getvalue()
+
+# ==========================================
+# NAVIGASI HALAMAN
+# ==========================================
+nav_dashboard, nav_input, nav_result = st.columns(3)
+
+with nav_dashboard:
+    if st.button(
+        "Dashboard",
+        use_container_width=True,
+        type="primary" if st.session_state.active_page == "dashboard" else "secondary",
+    ):
+        st.session_state.active_page = "dashboard"
+        st.rerun()
+
+with nav_input:
+    if st.button(
+        "Input Kriteria / Alternatif",
+        use_container_width=True,
+        type="primary" if st.session_state.active_page == "input" else "secondary",
+    ):
+        st.session_state.active_page = "input"
+        st.session_state.step = 1
+        st.rerun()
+
+with nav_result:
+    if st.button(
+        "Hasil Perhitungan",
+        use_container_width=True,
+        type="primary" if st.session_state.active_page == "result" else "secondary",
+    ):
+        st.session_state.active_page = "result"
+        st.session_state.step = 4
+        st.rerun()
+
+
+if st.session_state.active_page == "dashboard":
+    st.markdown("## Dashboard Alternatif")
+    st.caption("Data default titik lokasi kebocoran dan nilai setiap kriteria.")
+
+    dashboard_data = pd.DataFrame({
+        "Kode": [f"A{i}" for i in range(1, len(DEFAULT_ALTERNATIVES) + 1)],
+        "Lokasi / Alternatif Titik Kebocoran": DEFAULT_ALTERNATIVES,
+        "C1: Debit\n(L/dtk)": [21, 15, 5, 25, 11, 19],
+        "C2: Pelanggan\n(KK)": [420, 300, 100, 500, 220, 380],
+        "C3: Diameter\n(mm)": [200, 150, 50, 250, 100, 150],
+        "C4: Biaya\n(Juta Rp)": [10, 8, 4, 14, 6, 9],
+        "C5: Jarak\n(km)": [3, 5, 10, 6, 2, 12],
+    })
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Jumlah Alternatif", f"{len(DEFAULT_ALTERNATIVES)}")
+    m2.metric("Jumlah Kriteria", f"{len(DEFAULT_CRITERIA)}")
+    m3.metric("Metode", "SMART")
+
+    with st.container(border=True):
+        st.markdown("**Tabel Alternatif dan Nilai Awal**")
+        st.dataframe(
+            dashboard_data,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.stop()
+
+
+if st.session_state.active_page == "result":
+    st.session_state.step = 4
+
 # ==========================================
 # INDIKATOR TAHAP
 # ==========================================
-steps = [
-    "1. Kriteria",
-    "2. Alternatif",
-    "3. Penilaian",
-    "4. Hasil SMART"
-]
+if st.session_state.active_page == "input":
+    steps = [
+        "1. Kriteria",
+        "2. Alternatif",
+        "3. Penilaian",
+        "4. Hasil SMART"
+    ]
 
-step_cols = st.columns(4)
-for idx, label in enumerate(steps, start=1):
-    with step_cols[idx - 1]:
-        if idx < st.session_state.step:
-            st.success(f"✓ {label}")
-        elif idx == st.session_state.step:
-            st.info(f"▶ **{label}**")
-        else:
-            st.caption(f"○ {label}")
+    step_cols = st.columns(4)
+    for idx, label in enumerate(steps, start=1):
+        with step_cols[idx - 1]:
+            if idx < st.session_state.step:
+                st.success(label)
+            elif idx == st.session_state.step:
+                st.info(f"**{label}**")
+            else:
+                st.caption(label)
 
-st.progress(st.session_state.step / 4)
+    st.progress(st.session_state.step / 4)
 
 
 # ==========================================
@@ -248,7 +512,6 @@ if st.session_state.step == 1:
     if count != st.session_state.criteria_count:
         st.session_state.criteria_count = count
         resize_criteria(count)
-        st.session_state.scores = None
 
     for i in range(count):
         with st.container(border=True):
@@ -343,7 +606,7 @@ if st.session_state.step == 1:
     st.write("")
 
     if st.button(
-        "Lanjut ke Alternatif ➜",
+        "Lanjut ke Alternatif",
         type="primary",
         disabled=(total_weight != 100 or not valid_criteria),
         use_container_width=True
@@ -382,7 +645,6 @@ elif st.session_state.step == 2:
     if count != st.session_state.alternative_count:
         st.session_state.alternative_count = count
         resize_alternatives(count)
-        st.session_state.scores = None
 
     with st.container(border=True):
         st.markdown("**Daftar Nama Alternatif**")
@@ -418,13 +680,18 @@ elif st.session_state.step == 2:
     col1, col2 = st.columns(2)
 
     with col1:
-        if st.button("⬅ Kembali ke Kriteria", use_container_width=True):
+        if st.button(
+            "Kembali ke Kriteria",
+            use_container_width=True,
+            type="secondary",
+            key="back_criteria"
+        ):
             st.session_state.step = 1
             st.rerun()
 
     with col2:
         if st.button(
-            "Lanjut ke Penilaian ➜",
+            "Lanjut ke Penilaian",
             type="primary",
             disabled=not valid_alternatives,
             use_container_width=True
@@ -448,32 +715,10 @@ elif st.session_state.step == 3:
         c["name"] for c in st.session_state.criteria
     ]
 
-    # Membuat data awal tabel
-    if st.session_state.scores is None:
-        initial_data = {
-            "Alternatif": alternative_names
-        }
-
-        for name in criteria_names:
-            initial_data[name] = [0.0] * len(alternative_names)
-
-        initial_df = pd.DataFrame(initial_data).set_index("Alternatif")
-
-        st.session_state.scores = initial_df
-
-    else:
-        initial_df = st.session_state.scores.copy()
-
-    # Menyesuaikan baris alternatif
-    initial_df = initial_df.reindex(
+    # Membuat data awal tabel sambil mempertahankan nilai default
+    initial_df = align_default_scores(
         alternative_names,
-        fill_value=0
-    )
-
-    # Menyesuaikan kolom kriteria
-    initial_df = initial_df.reindex(
-        columns=criteria_names,
-        fill_value=0
+        criteria_names,
     )
 
     with st.container(border=True):
@@ -529,14 +774,19 @@ elif st.session_state.step == 3:
     col1, col2 = st.columns(2)
 
     with col1:
-        if st.button("⬅ Kembali ke Alternatif", use_container_width=True):
+        if st.button(
+            "Kembali ke Alternatif",
+            use_container_width=True,
+            type="secondary",
+            key="back_alternatives"
+        ):
             st.session_state.scores = edited_df.copy()   # simpan sebelum pindah
             st.session_state.step = 2
             st.rerun()
 
     with col2:
         if st.button(
-            "Hitung SMART ➜",
+            "Hitung SMART",
             type="primary",
             use_container_width=True
         ):
@@ -566,34 +816,54 @@ elif st.session_state.step == 4:
     )
 
         winner = results.iloc[0]
+        winner_code = f"A{st.session_state.alternatives.index(winner['Alternatif']) + 1}"
 
-        st.markdown(
-            f"""
-            <div class="winner-box">
-                <div style="font-size: 0.85rem; opacity: 0.8;">🏆 ALTERNATIF TERBAIK</div>
-                <div style="font-size: 1.5rem; font-weight: 700; margin-top: 0.15rem;">
-                    {winner['Alternatif']}
-                </div>
-                <div style="margin-top: 0.25rem; opacity: 0.9;">
-                    Memperoleh nilai akhir SMART tertinggi sebesar <strong>{winner['Nilai Akhir']:.4f}</strong>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True
+        render_template(
+            "winner.html",
+            {
+                "alternative": escape(str(winner["Alternatif"])),
+                "score": f"{winner['Nilai Akhir']:.4f}",
+            }
+        )
+
+        st.success(
+            f"Pilihan paling unggul: **{winner_code} - {winner['Alternatif']}** "
+            f"dengan nilai akhir **{winner['Nilai Akhir']:.4f}**"
         )
 
         tab_rank, tab_utility, tab_detail, tab_weight = st.tabs([
-    "🏆 Hasil Perangkingan",
-    "📐 Nilai Utility",
-    "🧮 Detail Perhitungan",
-    "⚖️ Normalisasi Bobot"
+    "Hasil Perangkingan",
+    "Nilai Utility",
+    "Detail Perhitungan",
+    "Normalisasi Bobot"
 ])
 
         with tab_rank:
             with st.container(border=True):
                 st.markdown("**Tabel Perangkingan Akhir**")
+                rank_display = results.copy()
+                rank_display.insert(
+                    1,
+                    "Kode",
+                    rank_display["Alternatif"].map({
+                        name: f"A{i}"
+                        for i, name in enumerate(
+                            st.session_state.alternatives,
+                            start=1
+                        )
+                    })
+                )
+                rank_display["Status"] = [
+                    "Pilihan Paling Unggul"
+                    if rank == 1
+                    else "Alternatif"
+                    for rank in rank_display["Ranking"]
+                ]
+                rank_display = rank_display[
+                    ["Ranking", "Kode", "Alternatif", "Nilai Akhir", "Status"]
+                ]
                 st.dataframe(
-                    results.style.format({
+                    rank_display.style.format({
                         "Nilai Akhir": "{:.4f}"
                     }),
                     use_container_width=True,
@@ -661,16 +931,54 @@ elif st.session_state.step == 4:
                     hide_index=True
                 )
 
-        # Download hasil
-        csv = results.to_csv(index=False).encode("utf-8")
-
-        st.download_button(
-            "⬇ Download Hasil (CSV)",
-            data=csv,
-            file_name="hasil_perhitungan_smart.csv",
-            mime="text/csv",
-            use_container_width=True
+        # Download hasil dalam format CSV yang rapi untuk Excel
+        export_results = results.copy()
+        alternative_codes = {
+            name: f"A{i}"
+            for i, name in enumerate(st.session_state.alternatives, start=1)
+        }
+        export_results.insert(
+            1,
+            "Kode",
+            export_results["Alternatif"].map(alternative_codes)
         )
+        export_results["Nilai Akhir"] = export_results["Nilai Akhir"].round(4)
+        export_results["Status"] = [
+            "Pilihan Paling Unggul" if rank == 1 else "Alternatif"
+            for rank in export_results["Ranking"]
+        ]
+        export_results = export_results[
+            ["Ranking", "Kode", "Alternatif", "Nilai Akhir", "Status"]
+        ]
+        csv = export_results.to_csv(
+            index=False,
+            encoding="utf-8-sig",
+            lineterminator="\n",
+            float_format="%.4f"
+        ).encode("utf-8-sig")
+
+        pdf = build_pdf_report(results, winner_code, weights)
+
+        st.markdown("#### Unduh Laporan")
+        csv_col, pdf_col = st.columns(2)
+
+        with csv_col:
+            st.download_button(
+                "Download Hasil (CSV)",
+                data=csv,
+                file_name="hasil_perhitungan_smart.csv",
+                mime="text/csv",
+                use_container_width=True
+            )
+
+        with pdf_col:
+            st.download_button(
+                "Download Laporan (PDF)",
+                data=pdf,
+                file_name="laporan_hasil_smart.pdf",
+                mime="application/pdf",
+                use_container_width=True
+            )
 
     except (ValueError, KeyError) as e:
         st.error(f"Terjadi kesalahan: {e}")
@@ -680,17 +988,28 @@ elif st.session_state.step == 4:
     col1, col2 = st.columns(2)
 
     with col1:
-        if st.button("⬅ Kembali ke Penilaian", use_container_width=True):
+        if st.button(
+            "Kembali ke Penilaian",
+            use_container_width=True,
+            type="secondary",
+            key="back_assessment"
+        ):
             st.session_state.step = 3
             st.rerun()
 
     with col2:
         if st.button(
-            "🔄 Mulai Perhitungan Baru",
+            "Mulai Perhitungan Baru",
             type="primary",
             use_container_width=True
         ):
-            for key in list(st.session_state.keys()):
-                del st.session_state[key]
-
+            st.session_state.active_page = "dashboard"
+            st.session_state.step = 1
+            st.session_state.criteria_count = 5
+            st.session_state.criteria = [
+                criterion.copy() for criterion in DEFAULT_CRITERIA
+            ]
+            st.session_state.alternative_count = 6
+            st.session_state.alternatives = DEFAULT_ALTERNATIVES.copy()
+            st.session_state.scores = DEFAULT_SCORES.copy()
             st.rerun()
